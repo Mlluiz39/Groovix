@@ -9,7 +9,14 @@ object RetrofitClient {
      * em Configurações -> "Servidor (Backend)", sem precisar recompilar o app.
      * Toda URL precisa terminar com "/" (regra do Retrofit).
      */
-    const val DEFAULT_BASE_URL = "https://api-music.mlluizdevtech.qzz.io/"
+    const val DEFAULT_BASE_URL = "https://groovix.mlluizdevtech.com.br/"
+
+    /** URL antiga (túnel qzz.io fora do ar) — migrada automaticamente. */
+    const val LEGACY_BASE_URL = "https://api-music.mlluizdevtech.qzz.io/"
+
+    /** Mantém URLs personalizadas, mas troca a URL antiga morta pela padrão. */
+    fun migrateLegacyBaseUrl(stored: String?): String? =
+        if (stored == LEGACY_BASE_URL) DEFAULT_BASE_URL else stored
 
     /**
      * Normaliza uma URL digitada: trim, força http(s), barra no final.

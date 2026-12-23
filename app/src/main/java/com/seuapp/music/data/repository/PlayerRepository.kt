@@ -111,7 +111,7 @@ class PlayerRepository(
         )
     }
 
-    suspend fun resolveStreamUrl(track: Track): String? {
+    suspend fun resolveStreamUrl(track: Track, refreshBackend: Boolean = false): String? {
         mutex.withLock { streamCache[track.id]?.let { return it } }
 
         // 1) Audius: url direta, sem resolve (302 -> gateway). Sempre funciona.
@@ -155,7 +155,7 @@ class PlayerRepository(
 
         // 3) backend antigo
         return try {
-            val url = RetrofitClient.api.getAudio(track.url).streamUrl
+            val url = RetrofitClient.api.getAudio(track.url, refreshBackend).streamUrl
             if (url != null) mutex.withLock { streamCache[track.id] = url }
             url
         } catch (e: Exception) { e.printStackTrace(); null }
@@ -164,6 +164,11 @@ class PlayerRepository(
     suspend fun related(track: Track): List<Track> =
         try { inner.related(track.url.ifBlank { track.id }) }
         catch (e: Exception) { e.printStackTrace(); emptyList() }
+
+    /** Descarta a URL em cache para forçar uma nova resolução (ex.: após 403). */
+    suspend fun invalidateStream(trackId: String) {
+        mutex.withLock { streamCache.remove(trackId) }
+    }
 
     /**
      * Lê uma playlist do YouTube/YouTube Music (ou um vídeo único) pelo link.

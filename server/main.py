@@ -171,12 +171,21 @@ def _apply_extractor_options(opts: dict, proxy: str | None = None) -> dict:
 
 
 def _base_extractor_args():
-    # PO Token via plugin bgutil (env PO_TOKEN_* se usar servidor externo),
-    # + proxy residencial opcional SÓ pro YouTube (YOUTUBE_PROXY).
     args: dict = {
         "player_client": ["android", "web", "ios"],
     }
-    return {"youtube": args}
+    extractor_args: dict = {"youtube": args}
+
+    # Cliente bgutil HTTP (container brainicism/bgutil-ytdlp-pot-provider).
+    # Sem um provider rodando na porta 4416 o plugin não gera PO Token.
+    pot_server = _pot_provider_url()
+    if pot_server:
+        extractor_args["youtubepot-bgutilhttp"] = {"base_url": [pot_server]}
+    return extractor_args
+
+
+def _pot_provider_url() -> str:
+    return _env("YOUTUBE_POT_PROVIDER_URL") or _env("BGUTIL_POT_PROVIDER_URL")
 
 
 def _ydl_search_opts(proxy: str | None = None):
@@ -224,6 +233,7 @@ def health():
         "time": int(time.time()),
         "extractor": {
             "jsRuntime": next(iter(_js_runtimes()), None),
+            "potProvider": bool(_pot_provider_url()),
             "cookies": bool(_cookie_file()),
             "cookiesFromBrowser": bool(_cookies_from_browser()),
             "proxies": len(_proxies()),
@@ -343,6 +353,10 @@ def _validate_stream(url: str) -> bool:
 
 @lru_cache(maxsize=512)
 def _audio_cached(url: str) -> dict:
+    return _audio_extract(url)
+
+
+def _audio_extract(url: str) -> dict:
     import yt_dlp
 
     cfg = load_config()
@@ -400,12 +414,12 @@ def _audio_cached(url: str) -> dict:
 
 
 @app.get("/api/audio")
-def audio(url: str = Query(..., min_length=1)):
+def audio(url: str = Query(..., min_length=1), refresh: bool = Query(False)):
     # aceita id puro também
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", url):
         url = f"https://www.youtube.com/watch?v={url}"
     try:
-        data = _audio_cached(url)
+        data = _audio_extract(url) if refresh else _audio_cached(url)
     except Exception as e:  # noqa: BLE001 - nunca 500 sem motivo
         return JSONResponse(
             status_code=502,

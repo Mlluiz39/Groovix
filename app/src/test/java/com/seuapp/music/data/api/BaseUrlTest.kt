@@ -17,8 +17,8 @@ class BaseUrlTest {
     @Test
     fun `aceita sem esquema e adiciona https`() {
         assertEquals(
-            "https://api-music.mlluizdevtech.qzz.io/",
-            RetrofitClient.normalizeBaseUrl("api-music.mlluizdevtech.qzz.io")
+            "https://groovix.mlluizdevtech.com.br/",
+            RetrofitClient.normalizeBaseUrl("groovix.mlluizdevtech.com.br")
         )
     }
 
@@ -61,5 +61,18 @@ class BaseUrlTest {
         assertNull(RetrofitClient.normalizeBaseUrl("sem-ponto"))
         assertNull(RetrofitClient.normalizeBaseUrl("ftp://x.com"))
         assertNull(RetrofitClient.normalizeBaseUrl("https://"))
+    }
+
+    @Test
+    fun `migra url antiga morta para a nova padrao`() {
+        assertEquals(
+            RetrofitClient.DEFAULT_BASE_URL,
+            RetrofitClient.migrateLegacyBaseUrl(RetrofitClient.LEGACY_BASE_URL)
+        )
+        assertEquals(
+            "https://meu.com/",
+            RetrofitClient.migrateLegacyBaseUrl("https://meu.com/")
+        )
+        assertNull(RetrofitClient.migrateLegacyBaseUrl(null))
     }
 }

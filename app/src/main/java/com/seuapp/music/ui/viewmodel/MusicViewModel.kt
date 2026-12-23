@@ -32,6 +32,7 @@ import com.seuapp.music.data.model.Playlist
 import com.seuapp.music.data.model.RemoteConfigResponse
 import com.seuapp.music.data.model.Track
 import com.seuapp.music.data.spotify.SpotifyCsvParser
+import com.seuapp.music.player.PlaybackErrorDetails
 import com.seuapp.music.player.MusicService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +130,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     /** URL do backend salva (SharedPreferences) — vira ativa na hora que salvar. */
     private val _backendUrl = MutableStateFlow(
-        prefs.getString("backend_url", RetrofitClient.DEFAULT_BASE_URL) ?: RetrofitClient.DEFAULT_BASE_URL
+        RetrofitClient.migrateLegacyBaseUrl(prefs.getString("backend_url", null))
+            ?: RetrofitClient.DEFAULT_BASE_URL
     )
     val backendUrl: StateFlow<String> = _backendUrl
 
@@ -148,6 +150,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** Anti-spam da telemetria: 1 relato por faixa/estágio a cada 10 min. */
     private val lastFailSentAt = mutableMapOf<String, Long>()
 
+    /** Tentativas de recuperação de erro de reprodução por faixa (máx. 2). */
+    private val playbackRetryCount = mutableMapOf<String, Int>()
+
     private var importJob: Job? = null
 
     private var queue: List<Track> = emptyList()
@@ -163,21 +168,32 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) { _isPlaying.value = isPlaying }
         override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY) {
+                _currentTrack.value?.let { playbackRetryCount.remove(it.id) }
+            }
             if (state == Player.STATE_ENDED) {
                 if (_repeat.value) { controller?.seekTo(0); controller?.play() } else { next() }
             }
         }
         override fun onPlayerError(error: PlaybackException) {
             error.printStackTrace()
-            _playbackError.value = error.message ?: "Erro de reprodução"
+            _playbackError.value = PlaybackErrorDetails.describe(error)
             // (B) telemetria: a stream envelheceu/foi bloqueada no meio do play
             _currentTrack.value?.let {
-                reportFail(it, stage = "playback", reason = error.errorCodeName)
+                reportFail(it, stage = "playback", reason = PlaybackErrorDetails.reportReason(error))
+                recoverFromPlaybackError(it)
             }
         }
     }
 
     init {
+        // Migra quem ficou preso na URL antiga (api-music.mlluizdevtech.qzz.io)
+        prefs.getString("backend_url", null)?.let { stored ->
+            val migrated = RetrofitClient.migrateLegacyBaseUrl(stored)
+            if (migrated != null && migrated != stored) {
+                prefs.edit().putString("backend_url", migrated).apply()
+            }
+        }
         // Ativa a URL de backend salva ANTES de qualquer chamada de rede
         RetrofitClient.setBaseUrl(_backendUrl.value)
         // (A) puxa as flags de estratégia do backend (limite YT, telemetria...)
@@ -842,32 +858,33 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         _recentTracks.value = dao.getRecentTracks().map { it.toTrack() }
     }
 
-    private suspend fun resolveUrl(track: Track): String? {
+    private suspend fun resolveUrl(track: Track, refreshBackend: Boolean = false): String? {
         resolvedUrls[track.id]?.let { return it }
         // 1) InnerTube music.player (estilo Muka) — direto googlevideo
         try {
-            playerRepo.resolveStreamUrl(track)?.let { url ->
+            playerRepo.resolveStreamUrl(track, refreshBackend)?.let { url ->
                 resolvedUrls[track.id] = url
                 return url
             }
         } catch (e: Exception) { e.printStackTrace() }
         // 2) fallback backend antigo
         return try {
-            val response = api.getAudio(track.url)
+            val response = api.getAudio(track.url, refreshBackend)
             val url = response.streamUrl
             if (url != null) resolvedUrls[track.id] = url
             url
         } catch (e: Exception) { e.printStackTrace(); null }
     }
 
-    private fun playCurrent() {
+    private fun playCurrent(retry: Boolean = false) {
         if (queue.isEmpty() || queueIndex < 0 || queueIndex >= queue.size) return
         val track = queue[queueIndex]
+        if (!retry) playbackRetryCount.remove(track.id)
         _currentTrack.value = track
         _playbackError.value = null
         viewModelScope.launch {
             var playing = track
-            var streamUrl = resolveUrl(playing)
+            var streamUrl = resolveUrl(playing, refreshBackend = retry)
             if (streamUrl == null) {
                 // YouTube bloqueou o IP (ou backend off): tenta uma versão da
                 // mesma música em fonte que toca (SoundCloud/Audius)
@@ -911,6 +928,37 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 c.play()
             }
             saveRecentTrack(playing)
+        }
+    }
+
+    /**
+     * Recuperação de "Source error" (URL expirada/recusada):
+     * 1ª falha: descarta o cache e resolve a mesma faixa de novo;
+     * 2ª falha: procura outra fonte (SoundCloud/Audius) e troca a faixa.
+     * Depois de 2 falhas para a mesma faixa, só mostra a causa real do erro.
+     */
+    private fun recoverFromPlaybackError(track: Track) {
+        val attempts = playbackRetryCount[track.id] ?: 0
+        if (attempts >= 2) return
+        playbackRetryCount[track.id] = attempts + 1
+
+        if (attempts == 0) {
+            resolvedUrls.remove(track.id)
+            viewModelScope.launch {
+                playerRepo.invalidateStream(track.id)
+                playCurrent(retry = true)
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val alternative = findPlayableAlternative(track) ?: return@launch
+            resolvedUrls.remove(alternative.id)
+            val alternativeUrl = resolveUrl(alternative, refreshBackend = true) ?: return@launch
+            if (alternativeUrl.isNotBlank()) {
+                swapCurrentTrack(track, alternative)
+                playCurrent(retry = true)
+            }
         }
     }
 

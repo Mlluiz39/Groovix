@@ -61,9 +61,13 @@ Relatos ficam em `server/logs/failures.jsonl` (uma linha JSON por ocorrência).
 
 O extrator agora usa as mesmas opções do `playlist-converter` para o `yt-dlp`:
 
-- **Runtime JS automático:** usa `deno` se existir; senão `node`, que já vem
-  no Dockerfile. Também liga o componente EJS (`ejs:github`), necessário para
-  resolver `nsig`/desafios nas versões recentes do `yt-dlp`.
+- **Runtime JS automático:** usa `deno` se existir; senão `node`. O Dockerfile
+  do Groovix já instala o **Deno** (runtime usado pela referência). Também liga
+  o componente EJS (`ejs:github`), necessário para resolver `nsig`/desafios.
+- **PO Token (BotGuard):** o plugin `bgutil-ytdlp-pot-provider` é o cliente;
+  o servidor que gera os tokens roda em container separado
+  (`brainicism/bgutil-ytdlp-pot-provider`, porta 4416) e é apontado por
+  `YOUTUBE_POT_PROVIDER_URL`.
 - **Cookies:** `YOUTUBE_COOKIES=/caminho/cookies.txt` (ou um arquivo
   `cookies.txt` ao lado do `main.py`). Também aceita
   `YOUTUBE_COOKIES_FROM_BROWSER=chrome` em execução local.
@@ -74,7 +78,7 @@ O extrator agora usa as mesmas opções do `playlist-converter` para o `yt-dlp`:
 `GET /health` mostra o que está ativo:
 
 ```json
-{"ok":true,"extractor":{"jsRuntime":"node","cookies":false,"cookiesFromBrowser":false,"proxies":1}}
+{"ok":true,"extractor":{"jsRuntime":"deno","potProvider":true,"cookies":false,"cookiesFromBrowser":false,"proxies":1}}
 ```
 
 Exemplo:
@@ -82,44 +86,69 @@ Exemplo:
 ```bash
 export YOUTUBE_PROXIES="http://user:pass@ip1:port,http://user:pass@ip2:port"
 export YOUTUBE_COOKIES=/opt/groovix-api/cookies.txt
+export YOUTUBE_POT_PROVIDER_URL=http://bgutil-provider:4416
 uvicorn main:app --host 0.0.0.0 --port 8099
 ```
 
 > Cookies dão acesso à conta que os exportou — guarde o arquivo com permissão
 > restrita e nunca commite. Exporte em formato Netscape (`cookies.txt`).
+>
+> Mesmo com Deno + PO Token, alguns IPs de VPS/datacenter continuam recebendo
+> "Sign in to confirm you're not a bot" em vídeos populares. Nesse caso o
+> caminho é cookies (`YOUTUBE_COOKIES`) ou proxy residencial (`YOUTUBE_PROXIES`).
 
 > **Dica para o app:** se o IP do celular também estiver levando bot check com
 > frequência, coloque `"ytFailLimit": 1` no `server/config.json` (ou edite a
 > config remota): depois de uma falha no player nativo, o app vai direto para
 > este backend em vez de tentar três vezes.
 
-## Deploy na VPS + tunnel qzz.io (feito em 27/09/2026)
+## Deploy na VPS `juuh` + Cloudflare Tunnel
 
-A VPS `integrator` (`184.107.88.151`, alias SSH `integrator`) hospeda o tunnel
-`api-music` **e agora também o FastAPI** — o domínio
-`https://api-music.mlluizdevtech.qzz.io` já responde com `/health` `{"ok":true,...}`
-e todos os endpoints novos.
+A VPS `juuh` (`163.176.125.53`, alias SSH `juuh`) hospeda o FastAPI em Docker e
+o túnel Cloudflare:
+
+- **URL pública:** `https://groovix.mlluizdevtech.com.br`
+- **Container:** `/opt/groovix-api`, nome `groovix-api`, `127.0.0.1:8099`
+- **Túnel:** `cloudflared-manager@groovix.service`
+- **Ingress:** `/home/ubuntu/.cloudflared/groovix.yml` → `http://127.0.0.1:8099`
+- **DNS:** CNAME `groovix.mlluizdevtech.com.br` → tunnel `groovix`
 
 ```bash
-# subir/atualizar o código (de qualquer máquina com SSH configurado)
-rsync -av --exclude '.venv' --exclude '__pycache__' --exclude 'logs' \
-  --exclude 'config.json' server/ integrator:/opt/groovix-api/
+# atualizar o backend a partir da sua máquina
+rsync -avz --exclude '.venv' --exclude '__pycache__' --exclude 'logs' \
+  --exclude 'config.json' --exclude 'cookies.txt' server/ juuh:/opt/groovix-api/
 
 # na VPS
-ssh integrator
+ssh juuh
 cd /opt/groovix-api
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-systemctl restart groovix-api        # systemd: porta 8099, só localhost
+docker network create groovix-net 2>/dev/null || true
+
+# provider de PO Token (BotGuard) — na primeira vez/ se ainda não existir
+docker rm -f bgutil-provider 2>/dev/null || true
+docker run -d --name bgutil-provider --network groovix-net \
+  --restart unless-stopped --init \
+  brainicism/bgutil-ytdlp-pot-provider:latest
+
+docker build -t groovix-api:latest .
+docker rm -f groovix-api || true
+mkdir -p logs
+docker run -d --name groovix-api --network groovix-net --restart unless-stopped \
+  -p 127.0.0.1:8099:8080 \
+  -e YOUTUBE_POT_PROVIDER_URL=http://bgutil-provider:4416 \
+  -v /opt/groovix-api/logs:/srv/logs \
+  groovix-api:latest
 ```
 
-- **Origem do tunnel:** `/root/.cloudflared/api-music.yml` →
-  `service: http://localhost:8099` (service `cloudflared@api-music`)
-- **Rollback:** o Node antigo continua rodando em `localhost:8081`
-  (`/root/projects/music-api-node/src/server.js`) — basta voltar o ingress
-  (cópia em `api-music.yml.bak-8081`) e `systemctl restart cloudflared@api-music`
-- **Config remota:** crie `/opt/groovix-api/config.json` (hot-reload, sem reiniciar)
-- **Telemetria:** `/opt/groovix-api/logs/failures.jsonl`
-- A VPS tem Node v22 → plugin PO Token (`bgutil-ytdlp-pot-provider`) funciona
+- **Config remota:** crie `/opt/groovix-api/config.json` e acrescente
+  `-v /opt/groovix-api/config.json:/srv/config.json:ro` ao `docker run`
+  (hot-reload, sem reiniciar).
+- **Telemetria:** `/opt/groovix-api/logs/failures.jsonl`.
+- **Cookies/proxy:** passe no `docker run`:
+  `-e YOUTUBE_COOKIES=/srv/cookies.txt -v /opt/groovix-api/cookies.txt:/srv/cookies.txt:ro`
+  e/ou `-e YOUTUBE_PROXIES="http://..."`.
+- **PO Token:** `YOUTUBE_POT_PROVIDER_URL=http://bgutil-provider:4416` (provider
+  na rede `groovix-net`; `GET /health` mostra `extractor.potProvider`).
+- **Logs do container:** `docker logs --tail 50 groovix-api`.
 
 ## Docker
 
@@ -129,33 +158,30 @@ docker build -t groovix-api .
 docker run --rm -p 8080:8080 groovix-api
 ```
 
-## Publicar (igual ao Muka)
+## Publicar (produção)
 
-O app aponta para `https://api-music.mlluizdevtech.qzz.io`
-(hoje erro 1033 = tunnel fora do ar).
+O app aponta para `https://groovix.mlluizdevtech.com.br`.
 
-### Checklist pra religar o tunnel (erro Cloudflare 1033)
+### Se der erro Cloudflare 1033 ou 502
 
-1033 = o Cloudflare não alcança a origem (tunnel desconectado ou
-máquina apagada). Na máquina que rodava o backend:
+Na `juuh`:
 
 ```bash
-# 1) sobe a API
-cd server
-docker build -t groovix-api . && docker run -d -p 8080:8080 groovix-api
-# (sem docker: .venv/bin/uvicorn main:app --host 0.0.0.0 --port 8080)
-
-# 2) religa o tunnel (o DNS do qzz.io aponta pra ele)
-cloudflared tunnel run NOME_DO_TUNNEL
-# se era tunnel rápido (trycloudflare), o de antes morreu:
-# cloudflared tunnel --url http://localhost:8080
-#   -> gera URL nova, atualize no app (Configurações -> Servidor)
+ssh juuh
+systemctl status cloudflared-manager@groovix --no-pager
+curl http://127.0.0.1:8099/health
+docker logs --tail 50 groovix-api
+docker restart groovix-api
 ```
+
+1033 = o Cloudflare não alcança o túnel/origem. Confira se o serviço
+`cloudflared-manager@groovix` está ativo e se o CNAME
+`groovix.mlluizdevtech.com.br` aponta para o tunnel `groovix`.
 
 Verificação, de qualquer lugar:
 
 ```bash
-curl https://api-music.mlluizdevtech.qzz.io/health   # deve responder {"ok":true,...}
+curl https://groovix.mlluizdevtech.com.br/health   # deve responder {"ok":true,...}
 ```
 
 > **O app agora tem Configurações → Servidor (Backend):** dá pra trocar
@@ -172,12 +198,12 @@ python3 -m venv --without-pip .venv && curl -sSL https://bootstrap.pypa.io/get-p
 # app: http://<IP_DA_MAQUINA>:8099 em Configurações -> Servidor
 ```
 
-### Opção A — nuvem grátis, PC desligado (recomendado)
+### Opção A — nuvem grátis, PC desligado
 
-O `requirements.txt` já inclui o provedor de **PO Token**
-(`bgutil-ytdlp-pot-provider` + node no Dockerfile). Ele gera o
-token BotGuard no próprio servidor, então IP de datacenter
-passa na maioria dos casos — sem PC ligado.
+O `requirements.txt` inclui o cliente do provedor de **PO Token**. Em Cloud Run
+é preciso subir o container `brainicism/bgutil-ytdlp-pot-provider` como sidecar
+(ou apontar `YOUTUBE_POT_PROVIDER_URL` para um provider externo) — sem ele o
+plugin não gera os tokens.
 
 **Google Cloud Run (R$0 dentro do free tier, 2M req/mês):**
 

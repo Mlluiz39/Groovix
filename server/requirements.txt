@@ -2,6 +2,7 @@ fastapi==0.115.*
 uvicorn[standard]==0.32.*
 # mesma faixa da referência: suporta js_runtimes (deno/node) e remote_components (EJS)
 yt-dlp>=2026.8.19
-# Provedor de PO Token (faz o YouTube aceitar IP de datacenter).
-# Usa BotGuard local; precisa de node ou deno no host (o Dockerfile já inclui node).
+# Cliente do provedor de PO Token. O servidor que gera os tokens roda em um
+# container separado (brainicism/bgutil-ytdlp-pot-provider, porta 4416) e é
+# configurado por YOUTUBE_POT_PROVIDER_URL (ver README).
 bgutil-ytdlp-pot-provider>=1.2

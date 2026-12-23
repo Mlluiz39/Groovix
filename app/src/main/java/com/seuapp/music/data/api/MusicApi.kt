@@ -11,7 +11,10 @@ interface MusicApi {
     suspend fun search(@Query("q") query: String): SearchResponse
 
     @GET("api/audio")
-    suspend fun getAudio(@Query("url") url: String): AudioResponse
+    suspend fun getAudio(
+        @Query("url") url: String,
+        @Query("refresh") refresh: Boolean = false
+    ): AudioResponse
 
     /** Health do backend — usado em Configurações pra testar a URL do servidor. */
     @GET("health")
