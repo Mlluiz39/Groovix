@@ -144,8 +144,11 @@ docker run -d --name groovix-api --network groovix-net --restart unless-stopped 
   (hot-reload, sem reiniciar).
 - **Telemetria:** `/opt/groovix-api/logs/failures.jsonl`.
 - **Cookies/proxy:** passe no `docker run`:
-  `-e YOUTUBE_COOKIES=/srv/cookies.txt -v /opt/groovix-api/cookies.txt:/srv/cookies.txt:ro`
+  `-e YOUTUBE_COOKIES=/srv/cookies.txt -v /opt/groovix-api/cookies.txt:/srv/cookies.txt`
   e/ou `-e YOUTUBE_PROXIES="http://..."`.
+  Não use `:ro` no `cookies.txt`: o `yt-dlp` regrava o arquivo ao final da
+  extração. Para atualizar os cookies, sobrescreva o arquivo e recrie o container
+  (um bind mount de arquivo pode manter o inode antigo).
 - **PO Token:** `YOUTUBE_POT_PROVIDER_URL=http://bgutil-provider:4416` (provider
   na rede `groovix-net`; `GET /health` mostra `extractor.potProvider`).
 - **Logs do container:** `docker logs --tail 50 groovix-api`.

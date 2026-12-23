@@ -39,6 +39,9 @@ server/.venv/
 server/__pycache__/
 server/logs/
 server/config.json
+# cookies do YouTube (sessão/conta) nunca entram no repositório
+server/cookies.txt
+cookies.txt
 
 # Test
 testsprite_tests/tmp/
