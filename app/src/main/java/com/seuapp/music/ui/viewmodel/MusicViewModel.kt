@@ -17,6 +17,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.gson.Gson
 import com.seuapp.music.data.api.RetrofitClient
 import com.seuapp.music.data.api.YoutubeApi
+import com.seuapp.music.data.external.ExternalPlaylistSource
+import com.seuapp.music.data.importing.ImportSong
 import com.seuapp.music.data.model.toTrack
 import com.seuapp.music.data.repository.PlayerRepository
 import com.seuapp.music.data.local.FavoriteEntity
@@ -36,23 +38,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.util.UUID
 
 /** Quantas buscas de músicas rodamos em paralelo durante a importação. */
 private const val SEARCH_PARALLEL = 3
 
-/** Estado da importação de playlist do backup CSV do Spotify. */
+/** Estado da importação (CSV do Spotify ou link do YouTube/Spotify/Deezer). */
 data class ImportProgress(
     val current: Int,
     val total: Int,
     val songTitle: String,
     val found: Int,
-    val playlistName: String
+    val playlistName: String,
+    val source: String = "Spotify"
 )
 
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
@@ -375,29 +380,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
-                val resolved = ArrayList<Track>(songs.size)
-                var found = 0
-                var done = 0
-
-                for (batch in songs.chunked(SEARCH_PARALLEL)) {
-                    coroutineContext.ensureActive()
-                    val matches = batch.map { song ->
-                        async {
-                            val track = try {
-                                TrackMatcher.pickBest(playerRepo.search(song.query), song.title, song.artist)
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { e.printStackTrace(); null }
-                            song to track
-                        }
-                    }.awaitAll()
-
-                    for ((song, track) in matches) {
-                        done++
-                        if (track != null) { resolved.add(track); found++ }
-                        _importProgress.value =
-                            ImportProgress(done, songs.size, song.query, found, playlistName)
-                    }
-                }
+                val (resolved, found) = resolveSongs(songs, playlistName, "Spotify")
 
                 coroutineContext.ensureActive()
 
@@ -443,6 +426,167 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearImportMessage() { _importMessage.value = null }
+
+    /**
+     * Resolve músicas de uma fonte externa (CSV ou link) buscando uma versão
+     * tocável de cada uma no Groovix. Devolve as faixas e quantas casaram.
+     */
+    private suspend fun resolveSongs(
+        songs: List<ImportSong>,
+        playlistName: String,
+        source: String
+    ): Pair<List<Track>, Int> {
+        val resolved = ArrayList<Track>(songs.size)
+        var found = 0
+        var done = 0
+        for (batch in songs.chunked(SEARCH_PARALLEL)) {
+            coroutineContext.ensureActive()
+            val matches = coroutineScope {
+                batch.map { song ->
+                    async {
+                        val track = try {
+                            TrackMatcher.pickBest(
+                                playerRepo.search(song.query),
+                                song.title,
+                                song.artist
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                            null
+                        }
+                        song to track
+                    }
+                }.awaitAll()
+            }
+            for ((song, track) in matches) {
+                done++
+                if (track != null) {
+                    resolved.add(track)
+                    found++
+                }
+                _importProgress.value = ImportProgress(
+                    done, songs.size, song.query, found, playlistName, source
+                )
+            }
+        }
+        return resolved to found
+    }
+
+    /**
+     * Importa (ou toca direto, com [playNow]) um link do YouTube/YouTube Music,
+     * Spotify ou Deezer:
+     * - YouTube: lê a playlist/vídeo direto do InnerTube;
+     * - Spotify/Deezer: lê os metadados públicos e busca a versão tocável de
+     *   cada música (SoundCloud/Audius/YouTube), igual ao CSV do Spotify.
+     * Com [playNow] = true a fila começa a tocar sem salvar playlist na biblioteca.
+     */
+    fun importLink(rawUrl: String, playNow: Boolean = false) {
+        if (importJob?.isActive == true) return
+        val url = rawUrl.trim()
+        if (url.isBlank()) {
+            _importMessage.value = "Cole um link do YouTube, Spotify ou Deezer."
+            return
+        }
+
+        val isYoutube = url.contains("youtube.com", ignoreCase = true) ||
+            url.contains("youtu.be", ignoreCase = true)
+        val externalSource = ExternalPlaylistSource.detect(url)
+        val initialSource = when {
+            isYoutube -> "YouTube"
+            externalSource != null -> externalSource
+            else -> "Link"
+        }
+
+        importJob = viewModelScope.launch(Dispatchers.IO) {
+            _importMessage.value = null
+            _importProgress.value = ImportProgress(
+                current = 0,
+                total = 0,
+                songTitle = "Lendo playlist do $initialSource...",
+                found = 0,
+                playlistName = initialSource,
+                source = initialSource
+            )
+            try {
+                var name: String
+                var tracks: List<Track>
+                var missing: Int
+
+                if (isYoutube) {
+                    val playlist = playerRepo.loadYouTubePlaylist(url)
+                    tracks = playlist.tracks.distinctBy { it.id }
+                    if (tracks.isEmpty()) {
+                        _importMessage.value =
+                            "Nenhuma música encontrada nesse link. Verifique se a playlist é pública."
+                        return@launch
+                    }
+                    name = (playlist.title ?: "YouTube").trim().take(80).ifBlank { "YouTube" }
+                    missing = 0
+                } else {
+                    val provider = externalSource
+                        ?: throw IllegalArgumentException(
+                            "Link não reconhecido. Use YouTube, Spotify ou Deezer."
+                        )
+                    val external = playerRepo.loadExternalPlaylist(url)
+                    val songs = external.songs.distinctBy {
+                        it.title.lowercase() + "|" + it.artist.lowercase()
+                    }
+                    if (songs.isEmpty()) {
+                        _importMessage.value = "Nenhuma música encontrada nesse link."
+                        return@launch
+                    }
+                    name = (external.title ?: provider).trim().take(80).ifBlank { provider }
+                    _importProgress.value = ImportProgress(
+                        0, songs.size, "Buscando faixas...", 0, name, provider
+                    )
+                    val (resolved, found) = resolveSongs(songs, name, provider)
+                    tracks = resolved.distinctBy { it.id }
+                    missing = songs.size - found
+                    if (tracks.isEmpty()) {
+                        _importMessage.value =
+                            "Nenhuma música encontrada no Groovix para esse link. Verifique a internet e tente de novo."
+                        return@launch
+                    }
+                }
+
+                if (playNow) {
+                    withContext(Dispatchers.Main.immediate) {
+                        playQueue(tracks, tracks.first())
+                        if (missing > 0) {
+                            Toast.makeText(
+                                getApplication<Application>(),
+                                "Tocando ${tracks.size} músicas ($missing não encontradas)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } else {
+                    dao.insertPlaylist(PlaylistEntity(
+                        id = UUID.randomUUID().toString(),
+                        name = name,
+                        tracksJson = gson.toJson(tracks)
+                    ))
+                    loadPlaylists()
+                    _importMessage.value = if (missing > 0) {
+                        "Playlist \"$name\" criada com ${tracks.size} músicas.\n" +
+                            "$missing não encontradas aqui no Groovix."
+                    } else {
+                        "Playlist \"$name\" criada com ${tracks.size} músicas. Pronta pra tocar! 🎧"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _importMessage.value =
+                    "Falha ao importar: ${e.message ?: "erro desconhecido"}"
+            } finally {
+                _importProgress.value = null
+            }
+        }
+    }
 
     /**
      * Quando o stream não veio (YouTube bloqueou o IP), procura uma versão da

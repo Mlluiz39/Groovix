@@ -47,6 +47,8 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
     var showSaveDialog by remember { mutableStateOf(false) }
     var showAddToDialog by remember { mutableStateOf<Track?>(null) }
     var newName by remember { mutableStateOf("") }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    var linkUrl by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
 
@@ -81,6 +83,9 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
                         Surface(onClick = { csvLauncher.launch(CSV_MIME_TYPES) }, shape = CircleShape, color = NavyGlass) {
                             Icon(Icons.Default.FileUpload, "Importar CSV do Spotify", tint = ElectricCyan, modifier = Modifier.padding(8.dp).size(24.dp))
                         }
+                        Surface(onClick = { showLinkDialog = true }, shape = CircleShape, color = NavyGlass) {
+                            Icon(Icons.Default.Link, "Importar playlist por link", tint = ElectricCyan, modifier = Modifier.padding(8.dp).size(24.dp))
+                        }
                         Surface(onClick = { showSaveDialog = true }, shape = CircleShape, color = ElectricCyan) {
                             Icon(Icons.Default.Add, "Nova Playlist", tint = OnCyanDark, modifier = Modifier.padding(8.dp).size(24.dp))
                         }
@@ -100,7 +105,7 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(Icons.Default.LibraryMusic, null, tint = MutedSteel, modifier = Modifier.size(56.dp))
                                 Spacer(Modifier.height(16.dp))
-                                Text("Nenhuma playlist ainda.\nImporte o CSV do Spotify ou crie uma!", style = MaterialTheme.typography.bodyLarge, color = SteelText, textAlign = TextAlign.Center)
+                                Text("Nenhuma playlist ainda.\nImporte o CSV do Spotify, um link do YouTube/Spotify/Deezer ou crie uma!", style = MaterialTheme.typography.bodyLarge, color = SteelText, textAlign = TextAlign.Center)
                                 Spacer(Modifier.height(16.dp))
                                 Surface(
                                     onClick = { csvLauncher.launch(CSV_MIME_TYPES) },
@@ -112,6 +117,19 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
                                         Icon(Icons.Default.FileUpload, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Importar CSV do Spotify", color = ElectricCyan, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    onClick = { showLinkDialog = true },
+                                    shape = RoundedCornerShape(50),
+                                    color = NavyGlass,
+                                    border = BorderStroke(1.dp, NeonPurple.copy(alpha = 0.5f))
+                                ) {
+                                    Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Link, null, tint = NeonPurple, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Importar por link (YouTube, Spotify, Deezer)", color = NeonPurple, style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
                             }
@@ -168,6 +186,46 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
         )
     }
 
+    if (showLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { showLinkDialog = false },
+            containerColor = SteelNavy, titleContentColor = OffWhite, textContentColor = SteelText,
+            title = { Text("Importar por link") },
+            text = {
+                Column {
+                    Text(
+                        "Cole um link de playlist, álbum ou faixa do YouTube/YouTube Music, Spotify ou Deezer.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SteelText
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = linkUrl, onValueChange = { linkUrl = it },
+                        placeholder = { Text("https://... (YouTube, Spotify ou Deezer)", color = MutedSteel) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = MutedSteel,
+                            focusedTextColor = OffWhite, unfocusedTextColor = OffWhite, cursorColor = ElectricCyan)
+                    )
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        viewModel.importLink(linkUrl, playNow = true)
+                        linkUrl = ""
+                        showLinkDialog = false
+                    }) { Text("Tocar Playlist", color = ElectricCyan) }
+                    TextButton(onClick = {
+                        viewModel.importLink(linkUrl)
+                        linkUrl = ""
+                        showLinkDialog = false
+                    }) { Text("Importar", color = ElectricCyan) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showLinkDialog = false }) { Text("Cancelar", color = SteelText) } }
+        )
+    }
+
     showAddToDialog?.let { trk ->
         AlertDialog(
             onDismissRequest = { showAddToDialog = null },
@@ -200,7 +258,7 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
         AlertDialog(
             onDismissRequest = {},
             containerColor = SteelNavy, titleContentColor = OffWhite, textContentColor = SteelText,
-            title = { Text("Importando do Spotify") },
+            title = { Text("Importando do ${p.source}") },
             text = {
                 Column {
                     Text(
@@ -230,7 +288,7 @@ fun PlaylistScreen(viewModel: MusicViewModel, onTrackClick: (Track) -> Unit) {
         AlertDialog(
             onDismissRequest = { viewModel.clearImportMessage() },
             containerColor = SteelNavy, titleContentColor = OffWhite, textContentColor = SteelText,
-            title = { Text("Importar CSV do Spotify") },
+            title = { Text("Importar playlist") },
             text = { Text(msg, style = MaterialTheme.typography.bodyMedium, color = SteelText) },
             confirmButton = { TextButton(onClick = { viewModel.clearImportMessage() }) { Text("OK", color = ElectricCyan) } }
         )

@@ -1,17 +1,7 @@
 package com.seuapp.music.data.spotify
 
+import com.seuapp.music.data.importing.ImportSong
 import java.text.Normalizer
-
-/**
- * Uma música lida do CSV exportado do Spotify (Exportify, Stats.fm, etc).
- * [query] é o que a gente manda pro Groovix buscar (SoundCloud + Audius + YouTube).
- */
-data class SpotifySong(
-    val title: String,
-    val artist: String
-) {
-    val query: String get() = if (artist.isBlank()) title else "$title $artist"
-}
 
 /**
  * Parser flexível de CSV de backup de playlist do Spotify.
@@ -30,7 +20,7 @@ object SpotifyCsvParser {
     private const val TITLE_OK = 60
     private const val TITLE_WEAK = 40
 
-    fun parse(csv: String): List<SpotifySong> {
+    fun parse(csv: String): List<ImportSong> {
         val text = csv.removePrefix("\uFEFF")
         if (text.isBlank()) return emptyList()
 
@@ -46,13 +36,13 @@ object SpotifyCsvParser {
         val aCol = if (titleCol >= 0) artistCol else 1
 
         val seen = LinkedHashSet<String>()
-        val songs = mutableListOf<SpotifySong>()
+        val songs = mutableListOf<ImportSong>()
         for (row in dataRows) {
             val title = row.getOrNull(tCol)?.trim().orEmpty()
             val artist = if (aCol >= 0) row.getOrNull(aCol)?.trim().orEmpty() else ""
             if (!isValidTitle(title)) continue
             val key = "${norm(title)}|${norm(artist)}"
-            if (seen.add(key)) songs.add(SpotifySong(title, artist))
+            if (seen.add(key)) songs.add(ImportSong(title, artist))
         }
         return songs
     }

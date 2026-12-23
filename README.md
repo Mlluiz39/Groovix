@@ -54,6 +54,9 @@
 - Criação de playlists customizadas
 - Adição/remoção de itens
 - **Importação de playlist do Spotify via CSV** (backup de terceiros) com busca automática de cada música no app
+- **Importação de playlist do YouTube / YouTube Music por link** (ou de um vídeo único) direto na Biblioteca, com as faixas já prontas para tocar
+- **Importação de links do Spotify e Deezer** (playlist, álbum, faixa ou artista) — lê os metadados públicos e busca a versão tocável de cada música
+- **Tocar Playlist direto do link** (YouTube/Spotify/Deezer) sem precisar salvar uma playlist antes
 - Sistema de favoritos
 - Histórico de reprodução
 

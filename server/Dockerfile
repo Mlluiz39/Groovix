@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 
-# node = necessário pro provedor de PO Token (bgutil) gerar o BotGuard local
+# node = runtime JS do yt-dlp (nsig/EJS) e provedor de PO Token (bgutil)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg ca-certificates curl nodejs \
     && rm -rf /var/lib/apt/lists/*

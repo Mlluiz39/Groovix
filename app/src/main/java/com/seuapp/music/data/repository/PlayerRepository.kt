@@ -3,9 +3,13 @@ package com.seuapp.music.data.repository
 import android.content.Context
 import com.seuapp.music.data.api.InnerTubeClient
 import com.seuapp.music.data.api.RetrofitClient
+import com.seuapp.music.data.external.ExternalPlaylist
+import com.seuapp.music.data.external.ExternalPlaylistSource
 import com.seuapp.music.data.innerTube.AudiusDataSource
 import com.seuapp.music.data.innerTube.InnerTubeDataSource
 import com.seuapp.music.data.innerTube.SoundCloudDataSource
+import com.seuapp.music.data.innerTube.YouTubePlaylist
+import com.seuapp.music.data.innerTube.YouTubePlaylistDataSource
 import com.seuapp.music.data.model.AudioResponse
 import com.seuapp.music.data.model.Track
 import kotlinx.coroutines.async
@@ -24,7 +28,10 @@ class PlayerRepository(
     private val appContext: Context,
     private val inner: InnerTubeDataSource = InnerTubeDataSource(InnerTubeClient.api, appContext),
     private val audius: AudiusDataSource = AudiusDataSource(RetrofitClient.audiusApi),
-    private val sc: SoundCloudDataSource = SoundCloudDataSource()
+    private val sc: SoundCloudDataSource = SoundCloudDataSource(),
+    private val youtubePlaylists: YouTubePlaylistDataSource =
+        YouTubePlaylistDataSource(InnerTubeClient.api),
+    private val externalPlaylists: ExternalPlaylistSource = ExternalPlaylistSource()
 ) {
     companion object {
         /** Falhas seguidas do InnerTube no dispositivo antes de pular essa etapa. */
@@ -157,6 +164,18 @@ class PlayerRepository(
     suspend fun related(track: Track): List<Track> =
         try { inner.related(track.url.ifBlank { track.id }) }
         catch (e: Exception) { e.printStackTrace(); emptyList() }
+
+    /**
+     * Lê uma playlist do YouTube/YouTube Music (ou um vídeo único) pelo link.
+     * Mesmo papel do `load` das fontes do playlist-converter, mas nativo:
+     * `youtubei/v1/browse` + continuação, sem servidor/yt-dlp.
+     */
+    suspend fun loadYouTubePlaylist(url: String): YouTubePlaylist =
+        youtubePlaylists.load(url)
+
+    /** Metadados de playlist/álbum/faixa do Spotify ou Deezer (link público). */
+    suspend fun loadExternalPlaylist(url: String): ExternalPlaylist =
+        externalPlaylists.load(url)
 
     fun cachedUrl(trackId: String): String? = streamCache[trackId]
 }

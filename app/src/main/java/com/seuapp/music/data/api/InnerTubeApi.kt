@@ -43,6 +43,28 @@ interface InnerTubeApi {
         @Body body: JsonObject
     ): JsonObject
 
+    /**
+     * Metadados de playlist/página (browseId "VL<playlistId>" + continuação).
+     * Mesmo endpoint que o ytmusicapi/youtubei usa para listar as faixas de
+     * uma playlist do YouTube Music ou do YouTube.
+     */
+    @POST("youtubei/v1/browse")
+    suspend fun browse(
+        @Query("key") key: String = InnerTubeClient.WEB_KEY,
+        @Query("prettyPrint") prettyPrint: Boolean = false,
+        @Header("X-Youtube-Client-Name") clientId: String? = null,
+        @Header("X-Youtube-Client-Version") clientVersion: String? = null,
+        @Header("User-Agent") userAgent: String? = null,
+        @Body body: JsonObject
+    ): JsonObject
+
+    /** Metadados públicos de um vídeo (título/canal/capa), sem API key. */
+    @GET("oembed")
+    suspend fun oembed(
+        @Query("url") url: String,
+        @Query("format") format: String = "json"
+    ): JsonObject
+
     @GET
     suspend fun timedText(@Url url: String): String
 }

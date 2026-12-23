@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from functools import lru_cache
@@ -107,6 +108,68 @@ def _env(name: str) -> str:
     return (os.environ.get(name) or "").strip()
 
 
+def _js_runtimes() -> dict:
+    """Runtime JS que o yt-dlp usa para resolver os desafios do YouTube (nsig/EJS).
+
+    Mesmo caminho do playlist-converter: deno quando existe; senão node, que
+    já é instalado no Dockerfile (também usado pelo provedor de PO Token).
+    """
+    for name in ("deno", "node", "nodejs"):
+        explicit = _env(f"{name.upper()}_PATH")
+        path = explicit or shutil.which(name)
+        if path and os.path.isfile(path):
+            runtime = "node" if name == "nodejs" else name
+            return {runtime: {"path": path}}
+    return {}
+
+
+def _cookie_file() -> str:
+    """cookies.txt aceito por env ou colocado ao lado do main.py."""
+    explicit = _env("YOUTUBE_COOKIES") or _env("YOUTUBE_COOKIES_FILE")
+    candidates = [explicit] if explicit else []
+    candidates.append(os.path.join(_HERE, "cookies.txt"))
+    for path in candidates:
+        if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+            return path
+    return ""
+
+
+def _cookies_from_browser():
+    value = _env("YOUTUBE_COOKIES_FROM_BROWSER")
+    if not value:
+        return None
+    return tuple(value.split(":"))
+
+
+def _proxies() -> list[str]:
+    raw = _env("YOUTUBE_PROXIES") or _env("YOUTUBE_PROXY")
+    return [item.strip() for item in re.split(r"[,\n]+", raw) if item.strip()]
+
+
+def _apply_extractor_options(opts: dict, proxy: str | None = None) -> dict:
+    """Opções de extração equivalentes às do playlist-converter.
+
+    - js_runtimes/remote_components: yt-dlp recente precisa de um runtime JS
+      para resolver nsig/EJS; sem isso vários formatos/URLs somem.
+    - cookies/cookiesfrombrowser: úteis quando o IP (datacenter) leva
+      "Sign in to confirm you're not a bot".
+    - proxy: residencial/rotativo quando o IP do servidor está bloqueado.
+    """
+    runtimes = _js_runtimes()
+    if runtimes:
+        opts["js_runtimes"] = runtimes
+        opts["remote_components"] = ["ejs:github"]
+    cookies = _cookie_file()
+    if cookies:
+        opts["cookiefile"] = cookies
+    browser = _cookies_from_browser()
+    if browser:
+        opts["cookiesfrombrowser"] = browser
+    if proxy:
+        opts["proxy"] = proxy
+    return opts
+
+
 def _base_extractor_args():
     # PO Token via plugin bgutil (env PO_TOKEN_* se usar servidor externo),
     # + proxy residencial opcional SÓ pro YouTube (YOUTUBE_PROXY).
@@ -116,7 +179,7 @@ def _base_extractor_args():
     return {"youtube": args}
 
 
-def _ydl_search_opts():
+def _ydl_search_opts(proxy: str | None = None):
     # ytsearch no servidor (IP residencial/VPS funciona melhor que datacenter
     # gigante; se este host for bloqueado, rode em casa via tunnel).
     opts: dict = {
@@ -129,13 +192,10 @@ def _ydl_search_opts():
         "extractor_args": _base_extractor_args(),
         "socket_timeout": 20,
     }
-    proxy = _env("YOUTUBE_PROXY")
-    if proxy:
-        opts["proxy"] = proxy
-    return opts
+    return _apply_extractor_options(opts, proxy)
 
 
-def _ydl_audio_opts():
+def _ydl_audio_opts(proxy: str | None = None):
     opts: dict = {
         "quiet": True,
         "no_warnings": True,
@@ -145,10 +205,7 @@ def _ydl_audio_opts():
         "extractor_args": _base_extractor_args(),
         "socket_timeout": 25,
     }
-    proxy = _env("YOUTUBE_PROXY")
-    if proxy:
-        opts["proxy"] = proxy
-    return opts
+    return _apply_extractor_options(opts, proxy)
 
 
 def _to_ms(duration) -> int | None:
@@ -162,7 +219,16 @@ def _to_ms(duration) -> int | None:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "time": int(time.time())}
+    return {
+        "ok": True,
+        "time": int(time.time()),
+        "extractor": {
+            "jsRuntime": next(iter(_js_runtimes()), None),
+            "cookies": bool(_cookie_file()),
+            "cookiesFromBrowser": bool(_cookies_from_browser()),
+            "proxies": len(_proxies()),
+        },
+    }
 
 
 @app.get("/config")
@@ -226,9 +292,18 @@ def fail_recent(n: int = Query(20, ge=1, le=200)):
 def search(q: str = Query(..., min_length=1)):
     import yt_dlp
 
-    with _YTDLP_LOCK:
-        with yt_dlp.YoutubeDL(_ydl_search_opts()) as ydl:
-            info = ydl.extract_info(f"ytsearch15:{q}", download=False)
+    info = None
+    last_error = None
+    for proxy in (_proxies() or [None]):
+        try:
+            with _YTDLP_LOCK:
+                with yt_dlp.YoutubeDL(_ydl_search_opts(proxy)) as ydl:
+                    info = ydl.extract_info(f"ytsearch15:{q}", download=False)
+            break
+        except Exception as e:  # noqa: BLE001 - tenta o próximo proxy/IP
+            last_error = e
+    if info is None and last_error is not None:
+        raise last_error
     results = []
     for e in (info.get("entries") or [])[:15]:
         if not e:
@@ -275,47 +350,52 @@ def _audio_cached(url: str) -> dict:
     # (D) tenta ordens de player_client diferentes (o YouTube bloqueia
     # por cliente/IP; o que falha no android passa no web e vice-versa)
     client_orders = cfg["playerClientOrders"]
-    for clients in client_orders:
-        opts = _ydl_audio_opts()
-        opts["extractor_args"] = {"youtube": {"player_client": clients}}
-        try:
-            with _YTDLP_LOCK:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
-        except Exception as e:  # noqa: BLE001 - vira 502 com motivo, nunca 500
-            last_err = f"{type(e).__name__}: {str(e)[:300]}"
-            continue
-        if info is None:
-            last_err = "empty info"
-            continue
-        stream = info.get("url")
-        if not stream:
-            # pega melhor formato com url
-            for f in info.get("formats") or []:
-                if f.get("url") and (f.get("acodec") not in (None, "none")):
-                    stream = f["url"]
-                    break
+    proxies = _proxies() or [None]
+    for proxy_index, proxy in enumerate(proxies, start=1):
+        for clients in client_orders:
+            opts = _ydl_audio_opts(proxy=proxy)
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+            where = f"cliente {clients[0]}" + (
+                f" proxy {proxy_index}" if proxy else ""
+            )
+            try:
+                with _YTDLP_LOCK:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+            except Exception as e:  # noqa: BLE001 - vira 502 com motivo, nunca 500
+                last_err = f"{where}: {type(e).__name__}: {str(e)[:300]}"
+                continue
+            if info is None:
+                last_err = f"{where}: empty info"
+                continue
+            stream = info.get("url")
             if not stream:
+                # pega melhor formato com url
                 for f in info.get("formats") or []:
-                    if f.get("url"):
+                    if f.get("url") and (f.get("acodec") not in (None, "none")):
                         stream = f["url"]
                         break
-        if not stream:
-            last_err = "no url in formats"
-            continue
-        # (C) stream extraída mas morta? próxima ordem de cliente em vez de
-        # devolver URL que o player vai estourar na cara do usuário.
-        if cfg["validateStream"] and not _validate_stream(stream):
-            last_err = f"stream morta com o cliente {clients[0]} (status != 200/206)"
-            continue
-        vid = info.get("id") or ""
-        return {
-            "title": info.get("title"),
-            "channel": info.get("channel") or info.get("uploader"),
-            "thumbnail": info.get("thumbnail")
-            or (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else None),
-            "streamUrl": stream,
-        }
+                if not stream:
+                    for f in info.get("formats") or []:
+                        if f.get("url"):
+                            stream = f["url"]
+                            break
+            if not stream:
+                last_err = f"{where}: no url in formats"
+                continue
+            # (C) stream extraída mas morta? próxima ordem de cliente em vez de
+            # devolver URL que o player vai estourar na cara do usuário.
+            if cfg["validateStream"] and not _validate_stream(stream):
+                last_err = f"{where}: stream morta (status != 200/206)"
+                continue
+            vid = info.get("id") or ""
+            return {
+                "title": info.get("title"),
+                "channel": info.get("channel") or info.get("uploader"),
+                "thumbnail": info.get("thumbnail")
+                or (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else None),
+                "streamUrl": stream,
+            }
     return {"_error": last_err}
 
 

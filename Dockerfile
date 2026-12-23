@@ -3,6 +3,7 @@
 # Para builds locais/CLI, continue usando server/Dockerfile a partir de server/.
 FROM python:3.12-slim
 
+# node = runtime JS do yt-dlp (nsig/EJS) e provedor de PO Token (bgutil)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg ca-certificates curl nodejs \
     && rm -rf /var/lib/apt/lists/*

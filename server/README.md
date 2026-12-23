@@ -57,6 +57,42 @@ Pra mudar sem reiniciar, crie `server/config.json` ao lado do `main.py`
 
 Relatos ficam em `server/logs/failures.jsonl` (uma linha JSON por ocorrência).
 
+## Erros de IP / bot check ("Sign in to confirm you're not a bot")
+
+O extrator agora usa as mesmas opções do `playlist-converter` para o `yt-dlp`:
+
+- **Runtime JS automático:** usa `deno` se existir; senão `node`, que já vem
+  no Dockerfile. Também liga o componente EJS (`ejs:github`), necessário para
+  resolver `nsig`/desafios nas versões recentes do `yt-dlp`.
+- **Cookies:** `YOUTUBE_COOKIES=/caminho/cookies.txt` (ou um arquivo
+  `cookies.txt` ao lado do `main.py`). Também aceita
+  `YOUTUBE_COOKIES_FROM_BROWSER=chrome` em execução local.
+- **Proxy(s):** `YOUTUBE_PROXIES` com vários proxies separados por vírgula/linha
+  (tenta em cascata; para cada proxy, percorre todas as ordens de
+  `player_client`) ou `YOUTUBE_PROXY` (um só). Só o tráfego do YouTube usa o proxy.
+
+`GET /health` mostra o que está ativo:
+
+```json
+{"ok":true,"extractor":{"jsRuntime":"node","cookies":false,"cookiesFromBrowser":false,"proxies":1}}
+```
+
+Exemplo:
+
+```bash
+export YOUTUBE_PROXIES="http://user:pass@ip1:port,http://user:pass@ip2:port"
+export YOUTUBE_COOKIES=/opt/groovix-api/cookies.txt
+uvicorn main:app --host 0.0.0.0 --port 8099
+```
+
+> Cookies dão acesso à conta que os exportou — guarde o arquivo com permissão
+> restrita e nunca commite. Exporte em formato Netscape (`cookies.txt`).
+
+> **Dica para o app:** se o IP do celular também estiver levando bot check com
+> frequência, coloque `"ytFailLimit": 1` no `server/config.json` (ou edite a
+> config remota): depois de uma falha no player nativo, o app vai direto para
+> este backend em vez de tentar três vezes.
+
 ## Deploy na VPS + tunnel qzz.io (feito em 27/09/2026)
 
 A VPS `integrator` (`184.107.88.151`, alias SSH `integrator`) hospeda o tunnel
